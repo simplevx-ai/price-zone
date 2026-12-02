@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const APP_VERSION = '3.9.1';
+const APP_VERSION = '3.9.2';
 // 기본 관심 종목: 비트코인 · 비트코인 선물 · 나스닥 선물 · 테더(원화 시세 ≈ 원/달러 체감 환율)
 const DEFAULT_WATCH = [
   { cat: 'coin', sym: 'KRW-BTC', name: '비트코인', tf: 'day' },
@@ -211,6 +211,21 @@ async function viewList() {
     }));
   };
   await draw();
+  // 실시간: 화면이 보이는 동안 15초마다 현재가만 다시 받음(목록 화면을 떠나면 멈춤). 국내주식 등 현재가 API 없는 종목은 1분마다 봉 마지막 값
+  const live = liveNow(); let n = 0;
+  const tm = setInterval(async () => {
+    if (!live()) { clearInterval(tm); return; }
+    if (document.visibilityState !== 'visible' || edit || !view().querySelector('#ls .px')) return;
+    const sel2 = sessionStorage.getItem('pzCat') || 'all', L = watch.filter((w) => sel2 === 'all' || w.cat === sel2);
+    const res = await quotes(L).catch(() => ({}));
+    if (!live()) return;
+    const show = (w, price, chg) => { const el = view().querySelector(`[data-id="${CSS.escape(idOf(w))}"] .px`); if (!el) return; el.className = 'px ' + (chg > 0 ? 'up' : chg < 0 ? 'down' : ''); el.innerHTML = `<b>${fmtP(price, w.cat)}</b> ${pct(chg)}`; };
+    for (const w of L) { const qq = res[idOf(w)]; if (qq) show(w, qq.price, qq.chg); }
+    if (++n % 4) return;
+    for (const w of L.filter((x) => !res[idOf(x)])) {
+      try { const cs = await candles(w, w.tf || 'day'); if (live() && cs.length > 1) show(w, cs[cs.length - 1].c, ((cs[cs.length - 1].c - cs[cs.length - 2].c) / cs[cs.length - 2].c) * 100); } catch { /* 다음에 */ }
+    }
+  }, 15e3);
   const last = await KV.get('lastSync', null);
   if ((await relayOn()) && watch.some((w) => w.alert) && (!last || Date.now() - Date.parse(last) > 6 * 3600e3)) syncAlerts(true).catch(() => {});
 }
@@ -326,7 +341,16 @@ async function viewAsset(cat, sym) {
   if (cs.src && $('#srcLine')) $('#srcLine').insertAdjacentHTML('beforeend', `<br>봉 출처: ${esc(cs.src)}`);
   drawChart($('#cv'), cs, r, f);
   const inside = r.zones.find((z) => r.price >= z.low && r.price <= z.high);
-  $('#sum').innerHTML = `<div class="row spread"><span>현재가</span><b style="font-size:20px">${f(r.price)}${u ? ' ' + u : ''}</b></div>
+  { // 실시간: 상세 화면 현재가도 15초마다(화면을 떠나면 멈춤)
+    const tm = setInterval(async () => {
+      if (!live()) { clearInterval(tm); return; }
+      if (document.visibilityState !== 'visible') return;
+      let p = ((await quotes([w]).catch(() => ({})))[idOf(w)] || {}).price;
+      if (p == null && cat === 'kr') { try { const c2 = await candles(w, tf); p = c2[c2.length - 1].c; } catch { /* 다음에 */ } }
+      const el = $('#pxNow'); if (live() && el && Number.isFinite(p)) el.textContent = f(p) + (u ? ' ' + u : '');
+    }, 15e3);
+  }
+  $('#sum').innerHTML = `<div class="row spread"><span>현재가 <span class="muted" style="font-size:11px">15초마다</span></span><b id="pxNow" style="font-size:20px">${f(r.price)}${u ? ' ' + u : ''}</b></div>
     <div class="muted" style="font-size:13px;margin-top:6px">최근 ${r.range.bars}개 ${TFS[tf].label} 범위 안 위치 (저점 ${f(r.range.low)} ~ 고점 ${f(r.range.high)})</div>
     <div class="posbar"><i style="left:${Math.max(0, Math.min(100, r.range.pos || 0))}%"></i></div><div class="row spread muted" style="font-size:12px"><span>저점</span><b>${r.range.pos != null ? r.range.pos.toFixed(0) + '%' : '-'}</b><span>고점</span></div>
     <div class="grid2" style="margin-top:8px;font-size:14px"><div>RSI(14) <b>${r.rsi != null ? r.rsi.toFixed(1) : '-'}</b> <span class="muted">${r.rsi < 30 ? '과매도' : r.rsi > 70 ? '과매수' : '보통'}</span></div><div>${esc(r.trend)}</div></div>
