@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const APP_VERSION = '3.9.3';
+const APP_VERSION = '3.9.4';
 // 기본 관심 종목: 비트코인 · 비트코인 선물 · 나스닥 선물 · 테더(원화 시세 ≈ 원/달러 체감 환율)
 const DEFAULT_WATCH = [
   { cat: 'coin', sym: 'KRW-BTC', name: '비트코인', tf: 'day' },
@@ -264,7 +264,7 @@ async function viewAdd() {
         ${cat === 'ffut' ? '<label for="m_ex">거래소</label><input id="m_ex" placeholder="CME" autocomplete="off">' : ''}
         <label for="m_name">이름</label><input id="m_name" placeholder="${cat === 'kr' ? '삼성전자' : '나스닥100 12월물'}">
         <button class="btn primary block" id="m_add" type="button" style="margin-top:10px">추가</button>
-        <div class="muted" style="font-size:12px;margin-top:6px">${cat === 'kr' ? (nm ? '스크립트 연결 전이라 코드를 직접 넣습니다. 설정에서 스크립트를 연결하면 이름으로 찾을 수 있습니다(네이버).' : '한국투자증권 API에는 이름 검색이 없어 코드를 직접 넣습니다.') : `해외선물은 월물마다 코드가 바뀝니다(예: 지금 나스닥100 주력 월물 = ${nqCme().main.code}, NQZ25는 2025-12-19 만기로 끝남). 만기가 지나면 다음 월물로 다시 추가하세요.`}</div>`
+        <div class="muted" style="font-size:12px;margin-top:6px">${cat === 'kr' ? (nm ? '스크립트 연결 전이라 코드를 직접 넣습니다. 설정에서 스크립트를 연결하면 이름으로 찾을 수 있습니다(네이버).' : '한국투자증권 API에는 이름 검색이 없어 코드를 직접 넣습니다.') : `해외선물은 월물마다 코드가 바뀝니다(예: 지금 나스닥100 주력 월물 = ${nqCme().main.code}, 만기가 지난 월물은 시세가 멈춤). 만기가 지나면 다음 월물로 다시 추가하세요.`}</div>`
       : `<input id="q" placeholder="${esc(c.hint || '이름이나 기호')}" autocomplete="off"><div class="pick" id="pk"><div class="muted" style="padding:10px">${remote ? '이름이나 코드를 입력하세요' : '불러오는 중…'}</div></div>`}</div>`;
     view().querySelectorAll('[data-cat]').forEach((b) => { b.onclick = () => { cat = b.dataset.cat; sessionStorage.setItem('pzAddCat', cat); draw(); }; });
     if (manual) {
