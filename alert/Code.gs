@@ -28,7 +28,7 @@
  * 처음 한 번: 편집기에서 '알림켜기' 실행 → 10분마다 '가격확인'이 돌도록 트리거가 만들어진다.
  */
 
-const VERSION = 25; // 25: 📊 ETF 아침 정리는 오늘의 종목 분석(시세) 채널로 · 24: 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
+const VERSION = 26; // 26: 코인선물로 넣은 주식(샌디스크 SNDK 등)·ETF는 개별종목·나스닥 지수 채널로 · 25: 25: 📊 ETF 아침 정리는 오늘의 종목 분석(시세) 채널로 · 24: 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
 const RECALC_HOUR = 14;     // 한국 시간 14시 이후 하루 한 번 구간 재계산
 const RECALC_BUDGET_MS = 240e3; // 한 번에 4분까지만 계산하고 남은 종목은 10분 뒤 이어서
 const COOLDOWN_H = 6;       // 같은 구간 알림은 6시간에 한 번
@@ -41,7 +41,16 @@ const HOOK_FALLBACK_ = { market: 'nq' }; // 그 채널 속성이 없을 때 먼�
 const HOOK_NAME_ = { btc: '코인(비트코인)', nq: '나스닥 지수', stocks: '개별종목', market: '오늘의 종목 분석' };
 const CAT_ROUTE_ = { coin: 'btc', cfut: 'btc', ffut: 'nq', us: 'stocks', kr: 'stocks' };
 // v24: 🎯 가격 도달 채널 — 코인 스캐너(cs)·코인·코인선물 → 코인, OKX 주식선물 중 ETF·지수 → 나스닥 지수, 나머지 주식 → 개별종목
+// v26: 종목 이름으로 채널 고르기 — 코인선물(바이낸스·OKX)로 넣었어도 주식이면 개별종목, ETF·지수면 나스닥 지수
+function symRoute_(sym) {
+  const s = String(sym || '').toUpperCase().replace(/^KRW-/, '').replace(/(-USDT(-SWAP)?|USDT|USDC)$/, '');
+  if (SCAN.META[s] || /^(QQQ|TQQQ|SQQQ|SPY|NDX|NQ|MNQ|US100|NAS100)$/.test(s)) return 'nq';
+  if (ST_KO_[s] || /^(SNDK|NVDA|MU|TSLA|AAPL|MSFT|GOOGL|AMZN|META|AMD|AVGO|PLTR|COIN|MSTR|HOOD|INTC|NFLX|ORCL|SKHYNIX|SKHY|SAMSUNG)$/.test(s)) return 'stocks';
+  return null;
+}
+function catRoute_(x) { return (x.cat === 'cfut' && symRoute_(x.sym)) || CAT_ROUTE_[x.cat]; }
 function paRoute_(app, x) {
+  if (x.kind === 'cfut' && symRoute_(x.sym)) return symRoute_(x.sym);
   if (x.kind === 'coin' || x.kind === 'cfut' || app === 'cs') return 'btc';
   if (x.kind === 'kr') return 'stocks';
   const s = String(x.sym || '').replace(/-USDT.*$/, '');
@@ -174,7 +183,7 @@ function 가격확인() {
       const inside = p >= z.low && p <= z.high;
       if (inside && !s.inside && now - s.last > COOLDOWN_H * 3600e3) {
         const unit = x.cat === 'coin' || x.cat === 'kr' ? '원' : x.cat === 'us' ? ' 달러' : x.cat === 'cfut' ? ' USDT' : '';
-        send_(zoneAlertText_(x, z, i, p, unit, srcOf[x.cat + ':' + x.sym]), { to: CAT_ROUTE_[x.cat] });
+        send_(zoneAlertText_(x, z, i, p, unit, srcOf[x.cat + ':' + x.sym]), { to: catRoute_(x) });
         s.last = now;
       }
       s.inside = inside;
