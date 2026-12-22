@@ -28,7 +28,7 @@
  * 처음 한 번: 편집기에서 '알림켜기' 실행 → 10분마다 '가격확인'이 돌도록 트리거가 만들어진다.
  */
 
-const VERSION = 26; // 26: 코인선물로 넣은 주식(샌디스크 SNDK 등)·ETF는 개별종목·나스닥 지수 채널로 · 25: 25: 📊 ETF 아침 정리는 오늘의 종목 분석(시세) 채널로 · 24: 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
+const VERSION = 27; // 27: 디스코드 429(잠시 막힘)면 알려 준 시간만큼 기다렸다 최대 3번 다시 보냄 · 26: 26: 코인선물로 넣은 주식(샌디스크 SNDK 등)·ETF는 개별종목·나스닥 지수 채널로 · 25: 25: 📊 ETF 아침 정리는 오늘의 종목 분석(시세) 채널로 · 24: 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
 const RECALC_HOUR = 14;     // 한국 시간 14시 이후 하루 한 번 구간 재계산
 const RECALC_BUDGET_MS = 240e3; // 한 번에 4분까지만 계산하고 남은 종목은 10분 뒤 이어서
 const COOLDOWN_H = 6;       // 같은 구간 알림은 6시간에 한 번
@@ -1988,6 +1988,7 @@ function 채널시험() {
     const has = !!(P.getProperty(HOOK_PROP_[r]) || '').trim(), own = has && discordUrl_(r) !== discordUrl_();
     try { send_('✅ 시험 — ' + HOOK_NAME_[r] + ' 채널(가격 위치 알림 v' + VERSION + ')\n이 채널로 오는 알림: ' + what[r], { to: r }); Logger.log(HOOK_NAME_[r] + ': ' + (own ? '전용 채널로 보냄' : has ? '속성 모양이 틀려 다른 채널로 보냄' : '속성 없음 → ' + (HOOK_FALLBACK_[r] ? HOOK_NAME_[HOOK_FALLBACK_[r]] + ' 또는 ' : '') + '기본 채널로 보냄')); }
     catch (e) { Logger.log(HOOK_NAME_[r] + ': 실패 ' + (e && e.message || e)); }
+    Utilities.sleep(1500); // 채널 사이 쉬기(429 막기)
   });
 }
 /** 디스코드 웹훅을 넣은 뒤 실행: 테스트 알림 한 통 보내기 */
@@ -2031,8 +2032,13 @@ function send_(text, opt) {
   if (!hook) throw new Error('스크립트 속성에 디스코드(DISCORD_WEBHOOK_URL)가 없습니다');
   const done = [], fail = [];
   {
-    const r = UrlFetchApp.fetch(hook, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ username: '가격 위치', content: text.slice(0, 1990), allowed_mentions: { parse: [] } }), muteHttpExceptions: true });
-    const c = r.getResponseCode();
+    let r, c = 0;
+    for (let k = 0; k < 4; k++) { // v27: 429면 디스코드가 알려 준 시간(최대 10초)만큼 쉬고 다시
+      r = UrlFetchApp.fetch(hook, { method: 'post', contentType: 'application/json', payload: JSON.stringify({ username: '가격 위치', content: text.slice(0, 1990), allowed_mentions: { parse: [] } }), muteHttpExceptions: true });
+      c = r.getResponseCode(); if (c !== 429 || k === 3) break;
+      let wait = 2; try { wait = Number(JSON.parse(r.getContentText()).retry_after) || Number(r.getHeaders()['Retry-After']) || 2; } catch (e) { /* 기본 2초 */ }
+      Utilities.sleep(Math.min(10, Math.max(1, wait)) * 1000 + 300);
+    }
     (c === 200 || c === 204 ? done : fail).push('디스코드' + (c === 200 || c === 204 ? '' : '(' + c + ')'));
   }
   if (!done.length) throw new Error('알림 전송 실패: ' + fail.join(', '));
