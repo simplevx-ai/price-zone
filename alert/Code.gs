@@ -12,7 +12,10 @@
  *
  * ── 스크립트 속성(프로젝트 설정 → 스크립트 속성)에 직접 넣을 값 ──
  *   APP_KEY              앱과 이 스크립트만 아는 암호(아무 긴 문자열). 앱 설정에도 같은 값   ← 꼭 필요
- *   DISCORD_WEBHOOK_URL  디스코드 채널 웹훅 주소     ← 알림은 디스코드로만 보냄
+ *   DISCORD_WEBHOOK_URL  디스코드 채널 웹훅 주소     ← 알림은 디스코드로만 보냄(아래 세 채널이 없을 때도 여기로)
+ *   DISCORD_WEBHOOK_BTC    (v23) 코인 채널 — 코인·코인선물 검토 구간, 🪙 코인 강한 신호
+ *   DISCORD_WEBHOOK_NQ     (v23) 나스닥 지수 채널 — 해외선물 검토 구간, ⭐ 강한 신호 중 ETF·지수
+ *   DISCORD_WEBHOOK_STOCKS (v23) 개별종목 채널 — 국내·해외주식 검토 구간, ⭐ 강한 신호 중 개별주
  *   ALPHAVANTAGE_API_KEY Alpha Vantage 키           — 해외주식을 볼 때
  *   KIS_APP_KEY          한국투자증권 앱키          ┐ 해외선물 CME 실제 월물(없으면 OKX로 대신) · 국내주식 예비
  *   KIS_APP_SECRET       한국투자증권 앱시크릿      ┘
@@ -24,13 +27,17 @@
  * 처음 한 번: 편집기에서 '알림켜기' 실행 → 10분마다 '가격확인'이 돌도록 트리거가 만들어진다.
  */
 
-const VERSION = 22;
+const VERSION = 23; // 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
 const RECALC_HOUR = 14;     // 한국 시간 14시 이후 하루 한 번 구간 재계산
 const RECALC_BUDGET_MS = 240e3; // 한 번에 4분까지만 계산하고 남은 종목은 10분 뒤 이어서
 const COOLDOWN_H = 6;       // 같은 구간 알림은 6시간에 한 번
 const US_CHECK_H = 3;       // 해외주식은 Alpha Vantage 무료 한도 때문에 3시간마다 확인
 const CATS_ = ['kr', 'us', 'coin', 'cfut', 'ffut'];
 const CAT_LABEL_ = { kr: '국내주식', us: '해외주식', coin: '코인', cfut: '코인선물', ffut: '해외선물' };
+// v23: 알림 종류별 디스코드 채널(그 속성이 없으면 DISCORD_WEBHOOK_URL로 보냄)
+const HOOK_PROP_ = { btc: 'DISCORD_WEBHOOK_BTC', nq: 'DISCORD_WEBHOOK_NQ', stocks: 'DISCORD_WEBHOOK_STOCKS' };
+const HOOK_NAME_ = { btc: '코인(비트코인)', nq: '나스닥 지수', stocks: '개별종목' };
+const CAT_ROUTE_ = { coin: 'btc', cfut: 'btc', ffut: 'nq', us: 'stocks', kr: 'stocks' };
 
 function doPost(e) {
   try {
@@ -156,7 +163,7 @@ function 가격확인() {
       const inside = p >= z.low && p <= z.high;
       if (inside && !s.inside && now - s.last > COOLDOWN_H * 3600e3) {
         const unit = x.cat === 'coin' || x.cat === 'kr' ? '원' : x.cat === 'us' ? ' 달러' : x.cat === 'cfut' ? ' USDT' : '';
-        send_(zoneAlertText_(x, z, i, p, unit, srcOf[x.cat + ':' + x.sym]));
+        send_(zoneAlertText_(x, z, i, p, unit, srcOf[x.cat + ':' + x.sym]), { to: CAT_ROUTE_[x.cat] });
         s.last = now;
       }
       s.inside = inside;
@@ -824,7 +831,7 @@ function strongCheck_(force) {
     const R = strongScan_();
     const hits = R.rows.filter((x) => x.dir), fresh = hits.filter((x) => !sent[x.s + ':' + x.dir]);
     let result = { scanned: R.rows.length, hits: hits.length, fresh: fresh.length, sent: null };
-    if (fresh.length && !force) { result.sent = send_(strongText_(fresh, '⭐ 강한 신호')); fresh.forEach((x) => { sent[x.s + ':' + x.dir] = hourKey; }); }
+    if (fresh.length && !force) { result.sent = strongSend_(fresh, (r) => (r === 'stocks' ? '⭐ 강한 신호 · 개별종목' : '⭐ 강한 신호 · ETF·지수'), null, (x) => (x.stock ? 'stocks' : 'nq')); fresh.forEach((x) => { sent[x.s + ':' + x.dir] = hourKey; }); }
     if (!force) P.setProperty('STRONG_STATE', JSON.stringify({ hour: hourKey, day: today, sent: sent, at: new Date().toISOString(), last: { scanned: R.rows.length, hits: hits.length, sent: result.sent ? fresh.length : 0, fail: R.fail } }));
     result.text = fresh.length ? strongText_(fresh, '⭐ 강한 신호') : '';
     result.fail = R.fail;
@@ -887,6 +894,14 @@ function strongScan_() {
   return { rows: rows, fail: fail };
 }
 const stFmt_ = (p) => { const a = Math.abs(p); return a >= 1000 ? p.toFixed(0) : a >= 100 ? p.toFixed(1) : a >= 1 ? p.toFixed(2) : a === 0 ? '0' : p.toFixed(Math.min(10, 3 - Math.floor(Math.log10(a)))); };
+// v23: 강한 신호를 채널별로 묶어 따로 보냄(한 채널이 실패해도 나머지는 보냄, 모두 실패하면 오류)
+function strongSend_(L, titleOf, names, routeOf) {
+  const G = {}, res = { done: [], fail: [] };
+  L.forEach((x) => { const r = routeOf(x); (G[r] = G[r] || []).push(x); });
+  Object.keys(G).forEach((r) => { try { const o = send_(strongText_(G[r], titleOf(r), names), { to: r }); o.done.forEach((d) => res.done.push(HOOK_NAME_[r] + ' ' + d)); } catch (e) { res.fail.push(HOOK_NAME_[r] + ': ' + (e && e.message || e)); } });
+  if (!res.done.length) throw new Error('알림 전송 실패: ' + res.fail.join(', '));
+  return res;
+}
 function strongText_(L, title, names) {
   const f = stFmt_, pc = (x) => (x > 0 ? '+' : '') + x.toFixed(1) + '%';
   const out = ['## ' + (title || '⭐ 강한 신호') + ' · ' + Utilities.formatDate(new Date(), 'Asia/Seoul', 'M/d HH:mm')];
@@ -937,7 +952,7 @@ function coinStrongCheck_(force) {
     const hits = R.rows.filter((x) => x.dir), fresh = hits.filter((x) => !sent[x.s + ':' + x.dir]);
     const text = fresh.length ? strongText_(fresh, '🪙 코인 강한 신호', CO_KO_) : '';
     let sentR = null;
-    if (fresh.length && !force) { sentR = send_(text); fresh.forEach((x) => { sent[x.s + ':' + x.dir] = hourKey; }); }
+    if (fresh.length && !force) { sentR = send_(text, { to: 'btc' }); fresh.forEach((x) => { sent[x.s + ':' + x.dir] = hourKey; }); }
     if (!force) P.setProperty('COIN_STRONG_STATE', JSON.stringify({ hour: hourKey, day: today, sent: sent, at: new Date().toISOString(), last: { scanned: R.rows.length, hits: hits.length, sent: sentR ? fresh.length : 0, fail: R.fail } }));
     return { scanned: R.rows.length, hits: hits.length, fresh: fresh.length, sent: sentR, text: text, fail: R.fail, syms: R.syms };
   } finally { lock.releaseLock(); }
@@ -1945,6 +1960,15 @@ function 연결점검() {
   line('Alpha Vantage(해외주식, 공개 demo 키로 IBM)', () => { const r = UrlFetchApp.fetch('https://www.alphavantage.co/query?function=GLOBAL_QUOTE&symbol=IBM&apikey=demo', { muteHttpExceptions: true }); const j = JSON.parse(r.getContentText()); if (!j['Global Quote']) throw new Error(j.Note || j.Information || '응답 이상'); return 'IBM $' + j['Global Quote']['05. price']; });
   line('한국투자증권 서버 접속(포트 9443, 키 없이)', () => { const r = UrlFetchApp.fetch('https://openapi.koreainvestment.com:9443/oauth2/tokenP', { method: 'post', contentType: 'application/json', payload: '{}', muteHttpExceptions: true }); return '응답 ' + r.getResponseCode() + ' — 서버에 닿음(키를 넣으면 토큰 발급 가능)'; });
 }
+/** v23: 세 채널 웹훅(DISCORD_WEBHOOK_BTC·_NQ·_STOCKS)을 넣은 뒤 실행 — 채널마다 시험 알림 한 통(값은 찍지 않음) */
+function 채널시험() {
+  const P = PropertiesService.getScriptProperties();
+  Object.keys(HOOK_PROP_).forEach((r) => {
+    const own = !!discordUrl_(r) && discordUrl_(r) !== discordUrl_();
+    try { send_('✅ 시험 — ' + HOOK_NAME_[r] + ' 채널(가격 위치 알림 v' + VERSION + '): 검토 구간 진입·강한 신호가 이 채널로 옵니다.', { to: r }); Logger.log(HOOK_NAME_[r] + ': ' + (own ? '전용 채널로 보냄' : (P.getProperty(HOOK_PROP_[r]) ? '속성 모양이 틀려 기본 채널로 보냄' : '속성 없음 → 기본 채널로 보냄'))); }
+    catch (e) { Logger.log(HOOK_NAME_[r] + ': 실패 ' + (e && e.message || e)); }
+  });
+}
 /** 디스코드 웹훅을 넣은 뒤 실행: 테스트 알림 한 통 보내기 */
 function 테스트알림() { Logger.log(JSON.stringify(send_('✅ 가격 위치 알림 테스트입니다(편집기에서 실행). 이 메시지가 보이면 연결이 잘 된 것입니다.'))); }
 /** ALPHAVANTAGE_API_KEY를 넣은 뒤 실행: 내 키로 AAPL 일봉을 받아 봄(키 값은 찍지 않음) */
@@ -1982,7 +2006,7 @@ function watch_() {
 function hasTrigger_() { return ScriptApp.getProjectTriggers().some((t) => t.getHandlerFunction() === '가격확인'); }
 // 디스코드로만 보낸다(텔레그램은 v21에서 삭제 — 2026-11-28 사용자 결정). opt는 예전 호출과 맞추려고 받기만 함
 function send_(text, opt) {
-  const hook = discordUrl_();
+  const hook = discordUrl_(opt && opt.to);
   if (!hook) throw new Error('스크립트 속성에 디스코드(DISCORD_WEBHOOK_URL)가 없습니다');
   const done = [], fail = [];
   {
@@ -1994,9 +2018,9 @@ function send_(text, opt) {
   return { done: done, fail: fail };
 }
 // 디스코드 웹훅 주소는 discord.com/api/webhooks/ 모양만 허용(다른 곳으로 새지 않게)
-function discordUrl_() {
-  const u = (PropertiesService.getScriptProperties().getProperty('DISCORD_WEBHOOK_URL') || '').trim();
-  return /^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(u) ? u : '';
+function discordUrl_(to) {
+  const P = PropertiesService.getScriptProperties(), ok = (v) => { const u = (v || '').trim(); return /^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(u) ? u : ''; };
+  return (to && HOOK_PROP_[to] ? ok(P.getProperty(HOOK_PROP_[to])) : '') || ok(P.getProperty('DISCORD_WEBHOOK_URL'));
 }
 function fmt_(p) { const a = Math.abs(p), d = a >= 100 ? 0 : a >= 1 ? 2 : 4; return Number(p).toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d }); }
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
