@@ -14,7 +14,8 @@
  *   APP_KEY              앱과 이 스크립트만 아는 암호(아무 긴 문자열). 앱 설정에도 같은 값   ← 꼭 필요
  *   DISCORD_WEBHOOK_URL  디스코드 채널 웹훅 주소     ← 알림은 디스코드로만 보냄(아래 세 채널이 없을 때도 여기로)
  *   DISCORD_WEBHOOK_BTC    (v23) 코인 채널 — 코인·코인선물 검토 구간, 🪙 코인 강한 신호, (v24) 코인 가격 도달·💥 대량 청산·🔥 청산 밀집
- *   DISCORD_WEBHOOK_NQ     (v23) 나스닥 지수 채널 — 해외선물 검토 구간, ⭐ 강한 신호 중 ETF·지수, (v24) ETF·지수 가격 도달·📡 나스닥 신호·📊 ETF 아침 정리
+ *   DISCORD_WEBHOOK_NQ     (v23) 나스닥 지수 채널 — 해외선물 검토 구간, ⭐ 강한 신호 중 ETF·지수, (v24) ETF·지수 가격 도달·📡 나스닥 신호
+ *   DISCORD_WEBHOOK_MARKET (v25) 오늘의 종목 분석(시세) 채널 — 📊 ETF 아침 정리 (없으면 나스닥 지수 채널로)
  *   DISCORD_WEBHOOK_STOCKS (v23) 개별종목 채널 — 국내·해외주식 검토 구간, ⭐ 강한 신호 중 개별주, (v24) 개별주 가격 도달
  *   ALPHAVANTAGE_API_KEY Alpha Vantage 키           — 해외주식을 볼 때
  *   KIS_APP_KEY          한국투자증권 앱키          ┐ 해외선물 CME 실제 월물(없으면 OKX로 대신) · 국내주식 예비
@@ -27,7 +28,7 @@
  * 처음 한 번: 편집기에서 '알림켜기' 실행 → 10분마다 '가격확인'이 돌도록 트리거가 만들어진다.
  */
 
-const VERSION = 24; // 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
+const VERSION = 25; // 25: 📊 ETF 아침 정리는 오늘의 종목 분석(시세) 채널로 · 24: 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
 const RECALC_HOUR = 14;     // 한국 시간 14시 이후 하루 한 번 구간 재계산
 const RECALC_BUDGET_MS = 240e3; // 한 번에 4분까지만 계산하고 남은 종목은 10분 뒤 이어서
 const COOLDOWN_H = 6;       // 같은 구간 알림은 6시간에 한 번
@@ -35,8 +36,9 @@ const US_CHECK_H = 3;       // 해외주식은 Alpha Vantage 무료 한도 때�
 const CATS_ = ['kr', 'us', 'coin', 'cfut', 'ffut'];
 const CAT_LABEL_ = { kr: '국내주식', us: '해외주식', coin: '코인', cfut: '코인선물', ffut: '해외선물' };
 // v23: 알림 종류별 디스코드 채널(그 속성이 없으면 DISCORD_WEBHOOK_URL로 보냄)
-const HOOK_PROP_ = { btc: 'DISCORD_WEBHOOK_BTC', nq: 'DISCORD_WEBHOOK_NQ', stocks: 'DISCORD_WEBHOOK_STOCKS' };
-const HOOK_NAME_ = { btc: '코인(비트코인)', nq: '나스닥 지수', stocks: '개별종목' };
+const HOOK_PROP_ = { btc: 'DISCORD_WEBHOOK_BTC', nq: 'DISCORD_WEBHOOK_NQ', stocks: 'DISCORD_WEBHOOK_STOCKS', market: 'DISCORD_WEBHOOK_MARKET' };
+const HOOK_FALLBACK_ = { market: 'nq' }; // 그 채널 속성이 없을 때 먼저 갈 채널(그것도 없으면 DISCORD_WEBHOOK_URL)
+const HOOK_NAME_ = { btc: '코인(비트코인)', nq: '나스닥 지수', stocks: '개별종목', market: '오늘의 종목 분석' };
 const CAT_ROUTE_ = { coin: 'btc', cfut: 'btc', ffut: 'nq', us: 'stocks', kr: 'stocks' };
 // v24: 🎯 가격 도달 채널 — 코인 스캐너(cs)·코인·코인선물 → 코인, OKX 주식선물 중 ETF·지수 → 나스닥 지수, 나머지 주식 → 개별종목
 function paRoute_(app, x) {
@@ -764,7 +766,7 @@ function scanDaily_() {
   if (st.day === today) return;
   P.setProperty('SCAN_STATE', JSON.stringify({ day: today, at: now.toISOString(), pending: true })); // 실패해도 10분마다 되풀이하지 않게 먼저 적어 둠
   const text = scanBuild_().text;
-  send_(text, { to: 'nq' });
+  send_(text, { to: 'market' });
   P.setProperty('SCAN_STATE', JSON.stringify({ day: today, at: new Date().toISOString() }));
 }
 function scanBuild_() {
@@ -1972,9 +1974,10 @@ function 연결점검() {
 /** v23: 세 채널 웹훅(DISCORD_WEBHOOK_BTC·_NQ·_STOCKS)을 넣은 뒤 실행 — 채널마다 시험 알림 한 통(값은 찍지 않음) */
 function 채널시험() {
   const P = PropertiesService.getScriptProperties();
+  const what = { btc: '검토 구간 진입·강한 신호·가격 도달·대량 청산·청산 밀집', nq: '검토 구간 진입·강한 신호·가격 도달·나스닥 신호', stocks: '검토 구간 진입·강한 신호·가격 도달', market: '📊 ETF 아침 정리' };
   Object.keys(HOOK_PROP_).forEach((r) => {
-    const own = !!discordUrl_(r) && discordUrl_(r) !== discordUrl_();
-    try { send_('✅ 시험 — ' + HOOK_NAME_[r] + ' 채널(가격 위치 알림 v' + VERSION + ')\n이 채널로 오는 알림: 검토 구간 진입·강한 신호·가격 도달' + (r === 'btc' ? '·대량 청산·청산 밀집' : r === 'nq' ? '·나스닥 신호·ETF 아침 정리' : ''), { to: r }); Logger.log(HOOK_NAME_[r] + ': ' + (own ? '전용 채널로 보냄' : (P.getProperty(HOOK_PROP_[r]) ? '속성 모양이 틀려 기본 채널로 보냄' : '속성 없음 → 기본 채널로 보냄'))); }
+    const has = !!(P.getProperty(HOOK_PROP_[r]) || '').trim(), own = has && discordUrl_(r) !== discordUrl_();
+    try { send_('✅ 시험 — ' + HOOK_NAME_[r] + ' 채널(가격 위치 알림 v' + VERSION + ')\n이 채널로 오는 알림: ' + what[r], { to: r }); Logger.log(HOOK_NAME_[r] + ': ' + (own ? '전용 채널로 보냄' : has ? '속성 모양이 틀려 다른 채널로 보냄' : '속성 없음 → ' + (HOOK_FALLBACK_[r] ? HOOK_NAME_[HOOK_FALLBACK_[r]] + ' 또는 ' : '') + '기본 채널로 보냄')); }
     catch (e) { Logger.log(HOOK_NAME_[r] + ': 실패 ' + (e && e.message || e)); }
   });
 }
@@ -2029,7 +2032,8 @@ function send_(text, opt) {
 // 디스코드 웹훅 주소는 discord.com/api/webhooks/ 모양만 허용(다른 곳으로 새지 않게)
 function discordUrl_(to) {
   const P = PropertiesService.getScriptProperties(), ok = (v) => { const u = (v || '').trim(); return /^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(u) ? u : ''; };
-  return (to && HOOK_PROP_[to] ? ok(P.getProperty(HOOK_PROP_[to])) : '') || ok(P.getProperty('DISCORD_WEBHOOK_URL'));
+  const own = (t) => (t && HOOK_PROP_[t] ? ok(P.getProperty(HOOK_PROP_[t])) : '');
+  return own(to) || own(HOOK_FALLBACK_[to]) || ok(P.getProperty('DISCORD_WEBHOOK_URL'));
 }
 function fmt_(p) { const a = Math.abs(p), d = a >= 100 ? 0 : a >= 1 ? 2 : 4; return Number(p).toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d }); }
 function json_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
