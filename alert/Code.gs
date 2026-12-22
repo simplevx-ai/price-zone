@@ -13,9 +13,9 @@
  * ── 스크립트 속성(프로젝트 설정 → 스크립트 속성)에 직접 넣을 값 ──
  *   APP_KEY              앱과 이 스크립트만 아는 암호(아무 긴 문자열). 앱 설정에도 같은 값   ← 꼭 필요
  *   DISCORD_WEBHOOK_URL  디스코드 채널 웹훅 주소     ← 알림은 디스코드로만 보냄(아래 세 채널이 없을 때도 여기로)
- *   DISCORD_WEBHOOK_BTC    (v23) 코인 채널 — 코인·코인선물 검토 구간, 🪙 코인 강한 신호
- *   DISCORD_WEBHOOK_NQ     (v23) 나스닥 지수 채널 — 해외선물 검토 구간, ⭐ 강한 신호 중 ETF·지수
- *   DISCORD_WEBHOOK_STOCKS (v23) 개별종목 채널 — 국내·해외주식 검토 구간, ⭐ 강한 신호 중 개별주
+ *   DISCORD_WEBHOOK_BTC    (v23) 코인 채널 — 코인·코인선물 검토 구간, 🪙 코인 강한 신호, (v24) 코인 가격 도달·💥 대량 청산·🔥 청산 밀집
+ *   DISCORD_WEBHOOK_NQ     (v23) 나스닥 지수 채널 — 해외선물 검토 구간, ⭐ 강한 신호 중 ETF·지수, (v24) ETF·지수 가격 도달·📡 나스닥 신호·📊 ETF 아침 정리
+ *   DISCORD_WEBHOOK_STOCKS (v23) 개별종목 채널 — 국내·해외주식 검토 구간, ⭐ 강한 신호 중 개별주, (v24) 개별주 가격 도달
  *   ALPHAVANTAGE_API_KEY Alpha Vantage 키           — 해외주식을 볼 때
  *   KIS_APP_KEY          한국투자증권 앱키          ┐ 해외선물 CME 실제 월물(없으면 OKX로 대신) · 국내주식 예비
  *   KIS_APP_SECRET       한국투자증권 앱시크릿      ┘
@@ -27,7 +27,7 @@
  * 처음 한 번: 편집기에서 '알림켜기' 실행 → 10분마다 '가격확인'이 돌도록 트리거가 만들어진다.
  */
 
-const VERSION = 23; // 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
+const VERSION = 24; // 24: 가격 도달·청산·나스닥 신호·ETF 아침 정리도 채널별로 · 23: 검토 구간·강한 신호를 코인/나스닥 지수/개별종목 웹후크로 나눠 보냄
 const RECALC_HOUR = 14;     // 한국 시간 14시 이후 하루 한 번 구간 재계산
 const RECALC_BUDGET_MS = 240e3; // 한 번에 4분까지만 계산하고 남은 종목은 10분 뒤 이어서
 const COOLDOWN_H = 6;       // 같은 구간 알림은 6시간에 한 번
@@ -38,6 +38,15 @@ const CAT_LABEL_ = { kr: '국내주식', us: '해외주식', coin: '코인', cfu
 const HOOK_PROP_ = { btc: 'DISCORD_WEBHOOK_BTC', nq: 'DISCORD_WEBHOOK_NQ', stocks: 'DISCORD_WEBHOOK_STOCKS' };
 const HOOK_NAME_ = { btc: '코인(비트코인)', nq: '나스닥 지수', stocks: '개별종목' };
 const CAT_ROUTE_ = { coin: 'btc', cfut: 'btc', ffut: 'nq', us: 'stocks', kr: 'stocks' };
+// v24: 🎯 가격 도달 채널 — 코인 스캐너(cs)·코인·코인선물 → 코인, OKX 주식선물 중 ETF·지수 → 나스닥 지수, 나머지 주식 → 개별종목
+function paRoute_(app, x) {
+  if (x.kind === 'coin' || x.kind === 'cfut' || app === 'cs') return 'btc';
+  if (x.kind === 'kr') return 'stocks';
+  const s = String(x.sym || '').replace(/-USDT.*$/, '');
+  if (SCAN.META[s] || /^(QQQ|TQQQ|SQQQ|SPY|NDX|NQ|MNQ|US100|NAS100)$/.test(s)) return 'nq';
+  if (x.kind === 'okx' && app !== 'nf' && (CO_KO_[s] || /^(BTC|ETH|SOL|XRP|DOGE|BNB)$/.test(s))) return 'btc';
+  return 'stocks';
+}
 
 function doPost(e) {
   try {
@@ -318,7 +327,7 @@ function paCheck_() {
       if (x.fired) return;
       const p = px[x.kind + ':' + x.sym]; if (!p) return;
       if (x.dir === 'up' ? p >= x.price : p <= x.price) {
-        try { send_('## 🎯 가격 도달 — ' + (x.name || x.sym) + '\n**지금 ' + fmt_(p) + '** · 설정 ' + (x.dir === 'up' ? '이상 ' : '이하 ') + fmt_(x.price) + (x.note ? '\n> ' + x.note : '') + '\n-# ' + PA_APPS_[app] + ' · 한 번만 보냄(앱에서 다시 켤 수 있음)'); x.fired = new Date().toISOString(); changed = true; } catch (e) { Logger.log('가격 도달 알림 전송 실패: ' + e.message); }
+        try { send_('## 🎯 가격 도달 — ' + (x.name || x.sym) + '\n**지금 ' + fmt_(p) + '** · 설정 ' + (x.dir === 'up' ? '이상 ' : '이하 ') + fmt_(x.price) + (x.note ? '\n> ' + x.note : '') + '\n-# ' + PA_APPS_[app] + ' · 한 번만 보냄(앱에서 다시 켤 수 있음)', { to: paRoute_(app, x) }); x.fired = new Date().toISOString(); changed = true; } catch (e) { Logger.log('가격 도달 알림 전송 실패: ' + e.message); }
       }
     });
     if (changed) P.setProperty('PA_' + app, JSON.stringify(L));
@@ -392,8 +401,8 @@ function liqCheck_() {
     });
   }
   Object.keys(st).forEach((k) => { if (/^near_/.test(k) && Date.now() - st[k] > 24 * 3600e3) delete st[k]; });
-  if (out.length) send_('## 💥 대량 청산 (OKX 최근 10분)\n' + out.join('\n') + '\n-# 롱 청산이 몰리면 급락의 끝자락, 숏 청산이 몰리면 급등의 끝자락인 경우가 많음(단정 아님) · 같은 코인 1시간에 한 번', { discordOnly: true });
-  if (near.length) send_('## 🔥 청산 밀집 구간 접근 (추정)\n' + near.join('\n') + '\n-# 청산이 몰린 가격대는 가격을 끌어당기거나 닿은 뒤 급하게 움직이는 경우가 있음 — 추정치, 공부용 · 같은 구간 6시간에 한 번', { discordOnly: true });
+  if (out.length) send_('## 💥 대량 청산 (OKX 최근 10분)\n' + out.join('\n') + '\n-# 롱 청산이 몰리면 급락의 끝자락, 숏 청산이 몰리면 급등의 끝자락인 경우가 많음(단정 아님) · 같은 코인 1시간에 한 번', { discordOnly: true, to: 'btc' });
+  if (near.length) send_('## 🔥 청산 밀집 구간 접근 (추정)\n' + near.join('\n') + '\n-# 청산이 몰린 가격대는 가격을 끌어당기거나 닿은 뒤 급하게 움직이는 경우가 있음 — 추정치, 공부용 · 같은 구간 6시간에 한 번', { discordOnly: true, to: 'btc' });
   P.setProperty('LIQ_STATE', JSON.stringify(st));
 }
 
@@ -725,7 +734,7 @@ function nqCheck_(send) {
   });
   Object.keys(warned).forEach((w) => { if (!Object.keys(open).some((k) => w.indexOf(k + open[k].entryT) === 0)) delete warned[w]; });
   if (send) {
-    msgs.forEach((m) => { const ls = String(m).split('\n'); try { send_('### 📡 나스닥 신호\n**' + ls[0] + '**' + (ls.length > 1 ? '\n' + ls.slice(1).join('\n') : '') + NQ_TAIL_); } catch (e) { Logger.log('알림 실패: ' + e.message); } });
+    msgs.forEach((m) => { const ls = String(m).split('\n'); try { send_('### 📡 나스닥 신호\n**' + ls[0] + '**' + (ls.length > 1 ? '\n' + ls.slice(1).join('\n') : '') + NQ_TAIL_, { to: 'nq' }); } catch (e) { Logger.log('알림 실패: ' + e.message); } });
     P.setProperty('NQ_STATE', JSON.stringify({ regime: R ? R.state : null, open: open, warned: warned, at: new Date().toISOString() }));
   }
   return { ev: ev, D: D, msgs: msgs };
@@ -755,7 +764,7 @@ function scanDaily_() {
   if (st.day === today) return;
   P.setProperty('SCAN_STATE', JSON.stringify({ day: today, at: now.toISOString(), pending: true })); // 실패해도 10분마다 되풀이하지 않게 먼저 적어 둠
   const text = scanBuild_().text;
-  send_(text);
+  send_(text, { to: 'nq' });
   P.setProperty('SCAN_STATE', JSON.stringify({ day: today, at: new Date().toISOString() }));
 }
 function scanBuild_() {
@@ -1965,7 +1974,7 @@ function 채널시험() {
   const P = PropertiesService.getScriptProperties();
   Object.keys(HOOK_PROP_).forEach((r) => {
     const own = !!discordUrl_(r) && discordUrl_(r) !== discordUrl_();
-    try { send_('✅ 시험 — ' + HOOK_NAME_[r] + ' 채널(가격 위치 알림 v' + VERSION + '): 검토 구간 진입·강한 신호가 이 채널로 옵니다.', { to: r }); Logger.log(HOOK_NAME_[r] + ': ' + (own ? '전용 채널로 보냄' : (P.getProperty(HOOK_PROP_[r]) ? '속성 모양이 틀려 기본 채널로 보냄' : '속성 없음 → 기본 채널로 보냄'))); }
+    try { send_('✅ 시험 — ' + HOOK_NAME_[r] + ' 채널(가격 위치 알림 v' + VERSION + ')\n이 채널로 오는 알림: 검토 구간 진입·강한 신호·가격 도달' + (r === 'btc' ? '·대량 청산·청산 밀집' : r === 'nq' ? '·나스닥 신호·ETF 아침 정리' : ''), { to: r }); Logger.log(HOOK_NAME_[r] + ': ' + (own ? '전용 채널로 보냄' : (P.getProperty(HOOK_PROP_[r]) ? '속성 모양이 틀려 기본 채널로 보냄' : '속성 없음 → 기본 채널로 보냄'))); }
     catch (e) { Logger.log(HOOK_NAME_[r] + ': 실패 ' + (e && e.message || e)); }
   });
 }
