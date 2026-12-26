@@ -208,7 +208,7 @@ async function renderFreeAi(host, w) {
       <details style="margin-top:8px"><summary class="muted" style="font-size:13px">요청문 미리 보기</summary><textarea id="pv" readonly style="width:100%;min-height:180px;font-size:12px;margin-top:6px"></textarea></details>
       <div id="cpMsg" class="muted" style="font-size:12px;margin-top:4px"></div></div>`;
   let cs;
-  try { cs = await candles(w, 'day'); } catch (e) { $('#ruleOut').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; return; }
+  try { cs = await candles(w, 'day'); } catch (e) { if (!host.isConnected) return; $('#ruleOut').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}${RETRY}</div>`; $('#ocMsg').textContent = '일봉을 받지 못해 요청문을 만들지 못했습니다(위에서 다시 시도).'; return; }
   const R = ruleAnalyze(cs, w.cat);
   if (!host.isConnected) return;
   $('#ruleOut').innerHTML = ruleCard(R, w.cat) + `<div class="muted" style="font-size:12px;margin-top:6px">기준 ${aiDate(cs[cs.length - 1].t, w.cat)} 일봉 ${cs.length}개${cs.src ? ' · 출처 ' + esc(cs.src) : ''}</div>`;

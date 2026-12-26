@@ -41,11 +41,11 @@ async function btMeta(ex, base) {
     const r = (await okxGet(`/public/instruments?instType=SWAP&instId=${encodeURIComponent(base)}-USDT-SWAP`))[0];
     if (r && r.state === 'live') data = { sym: r.instId, kind: r.instCategory === '3' ? '주식·ETF 무기한 선물(OKX 분류 3)' : '코인 무기한 선물', ctVal: r.ctVal + ' ' + r.ctValCcy, ctMult: r.ctMult, lotSz: r.lotSz, minSz: r.minSz, tickSz: r.tickSz, ctType: r.ctType, settle: r.settleCcy, listed: +r.listTime || null };
   } else if (ex === 'by') {
-    const r = await fetch(`https://api.bybit.com/v5/market/instruments-info?category=linear&symbol=${encodeURIComponent(base)}USDT`).then((x) => x.json()).catch(() => null);
+    const r = await fetch(`https://api.bybit.com/v5/market/instruments-info?category=linear&symbol=${encodeURIComponent(base)}USDT`).then((x) => x.json()).catch(() => { throw new Error('바이비트에 연결하지 못했습니다(인터넷 확인)'); });
     const it = r && r.retCode === 0 && r.result.list && r.result.list[0];
     if (it && it.status === 'Trading') data = { sym: it.symbol, kind: (it.contractType || '') + ' 무기한', lotSz: it.lotSizeFilter.qtyStep, minSz: it.lotSizeFilter.minOrderQty, tickSz: it.priceFilter.tickSize, settle: it.settleCoin, listed: +it.launchTime || null };
   } else if (ex === 'gate') {
-    const it = await fetch(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${encodeURIComponent(base)}_USDT`).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    const it = await fetch(`https://api.gateio.ws/api/v4/futures/usdt/contracts/${encodeURIComponent(base)}_USDT`).then((x) => (x.ok ? x.json() : x.status < 429 ? null : Promise.reject(x.status))).catch(() => { throw new Error('게이트에 연결하지 못했습니다(인터넷 확인)'); });
     if (it && it.name && !it.in_delisting) data = { sym: it.name, kind: '무기한 선물(USDT)', ctVal: it.quanto_multiplier + ' ' + base, lotSz: '1계약', minSz: it.order_size_min, tickSz: it.order_price_round, settle: 'USDT', listed: it.create_time ? it.create_time * 1000 : null };
   } else {
     let ei = await KV.get('btBnInfo', null);
@@ -53,7 +53,7 @@ async function btMeta(ex, base) {
     const s = ei.data.find((x) => x.symbol === base + 'USDT');
     if (s && s.status === 'TRADING') { const F = (t) => s.filters.find((x) => x.filterType === t) || {}; data = { sym: s.symbol, kind: `${s.contractType}/${s.underlyingType}`, lotSz: F('LOT_SIZE').stepSize, minSz: F('LOT_SIZE').minQty, tickSz: F('PRICE_FILTER').tickSize, minNotional: F('MIN_NOTIONAL').notional, settle: s.quoteAsset, listed: s.onboardDate || null }; }
   }
-  KV.set(key, { at: Date.now(), data }).catch(() => {});
+  if (data) KV.set(key, { at: Date.now(), data }).catch(() => {});
   return data;
 }
 // 봉 받기(끝난 봉만, 오래된 것부터)
@@ -174,10 +174,10 @@ async function viewBacktest() {
   const pickBase = () => { const q = btNorm($('#bx').value, $('#bq').value); if (q) return q; const v = $('#bb').value; return v.startsWith('kr:') ? v.slice(3) : v; };
   const read = () => ({ ex: $('#bx').value, base: pickBase(), tf: $('#btf').value, bars: +$('#bn').value, strat: $('#bs').value, capital: +$('#bcap').value, riskPct: +$('#brisk').value, lev: +$('#blev').value, fee: +$('#bfee').value, feeKind: $('#bfk').value, slip: +$('#bslip').value, fund8h: +$('#bfund').value, stopAtr: +$('#bstop').value, rr: +$('#brr').value, trailAtr: +$('#btrail').value || 0, timeBars: Math.max(0, Math.round(+$('#btime').value || 0)), half: $('#bhalf').checked });
   const go = async (all) => {
-    const p = read(), msg = (t) => { $('#bmsg').innerHTML = t; };
+    const box = $('#bmsg'), B = [$('#brun'), $('#ball')], p = read(), msg = (t) => { box.innerHTML = t; }; // 받는 동안 화면을 떠나도 오류가 안 나게 이 화면의 칸을 잡아 둠
     if (!(p.capital > 0 && p.riskPct > 0 && p.lev > 0 && p.stopAtr > 0 && p.rr > 0 && p.fee >= 0 && p.slip >= 0 && p.fund8h >= 0)) { msg('<span style="color:var(--red)">설정 값을 확인하세요(0보다 커야 하는 값이 있음)</span>'); return; }
     await KV.set('btPrefs', p);
-    $('#brun').disabled = $('#ball').disabled = true;
+    B.forEach((b) => { b.disabled = true; });
     try {
       msg('상품 정보 확인 중…');
       const meta = await btMeta(p.ex, p.base);
@@ -197,6 +197,7 @@ async function viewBacktest() {
       }
       msg('');
       if (all) { msg('순위 계산 중(워크포워드 검증)…'); await sleep(30); res.forEach((r) => { if (r.error) return; try { r.wf = BT.walkForward(cs, { ...p, strat: r.strat, tfMs: BT_TF[p.tf].ms, hiCs, hiMs: hiTf ? BT_TF[hiTf].ms : null }); } catch (e) { r.wfErr = e.message; } }); msg(''); }
+      if (!box.isConnected) return;
       $('#bout').innerHTML = all ? btCompare(res, ctx, p) : btReport(res[0], ctx, p);
       const cv = $('#bcv'); if (cv && res[0] && !res[0].error) btDraw(cv, res[0]);
       BT_LAST = { cs, hiCs, p, ctx, hiTf };
@@ -207,7 +208,7 @@ async function viewBacktest() {
       ok.forEach((r) => rr.unshift({ when: btT(Date.now()), label: `${p.base} ${BT_TF[p.tf].label} ${BT_EX[p.ex]} · ${r.name}`, net: r.stats.netPct, mdd: r.stats.mdd, n: r.stats.n, ver: r.version, opt: { ...p, strat: r.strat }, from: r.from, to: r.to }));
       await KV.set('bt:runs', rr.slice(0, 30));
     } catch (e) { msg(`<span style="color:var(--red)">${esc(e.message)}</span>`); }
-    finally { $('#brun').disabled = $('#ball').disabled = false; }
+    finally { B.forEach((b) => { b.disabled = false; }); }
   };
   $('#brun').onclick = () => go(false);
   view().querySelectorAll('[data-rerun]').forEach((b) => { b.onclick = () => { const o = runs[+b.dataset.rerun].opt; const set = (id, v) => { const el = $('#' + id); if (el && v != null) { if (el.tagName === 'SELECT' && ![...el.options].some((x) => x.value === String(v))) el.add(new Option(String(v), String(v))); el.value = String(v); } }; set('bx', o.ex); set('bb', o.ex === 'krx' ? 'kr:' + o.base : o.base); if (![...$('#bb').options].some((x) => x.value === $('#bb').value)) $('#bq').value = o.base; set('btf', o.tf); set('bn', o.bars); set('bs', o.strat); set('bcap', o.capital); set('brisk', o.riskPct); set('blev', o.lev); set('bfee', o.fee); set('bslip', o.slip); set('bfund', o.fund8h); set('bstop', o.stopAtr); set('brr', o.rr); set('btrail', o.trailAtr || 0); set('btime', o.timeBars || 0); if ($('#bhalf')) $('#bhalf').checked = !!o.half; fillBars(o.bars); showDesc(); window.scrollTo(0, 0); go(false); }; });

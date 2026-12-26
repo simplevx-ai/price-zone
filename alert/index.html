@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0B1F4B">
   <title>알림 연결 준비</title>
-  <!-- 비밀번호 화면 --><script src="../gate.js"></script><script>window.DANDI_GATE||document.write('<p style="padding:24px;font:16px/1.6 sans-serif">화면을 불러오지 못했어요. 새로고침해 주세요.</p><plaintext hidden>')</script>
+  <!-- 비밀번호 화면 --><script src="../gate.js"></script><script>window.DANDI_GATE||(function(){var n=9;try{var c=+sessionStorage.getItem('dandi-try')||0;sessionStorage.setItem('dandi-try',c+1);n=c}catch(e){}var a=n<3&&navigator.onLine!==false;if(!a)try{sessionStorage.removeItem('dandi-try')}catch(e){}document.write('<div style="padding:24px;font:18px/1.6 sans-serif;word-break:keep-all">'+(a?'인터넷이 느려요. 다시 불러오고 있어요…':'인터넷이 약해서 화면을 받지 못했어요.<br><button onclick="location.reload()" style="margin-top:12px;min-height:52px;padding:0 22px;border:0;border-radius:12px;background:#0b1f4b;color:#fff;font:inherit;font-weight:700">다시 불러오기</button>')+'</div><plaintext hidden>');if(a)setTimeout(function(){location.reload()},1500*(n+1))})()</script>
   <link rel="icon" href="../icons/icon-192.png?v=1">
   <link rel="stylesheet" href="../style.css">
   <style>

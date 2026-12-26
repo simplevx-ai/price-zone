@@ -7,7 +7,7 @@
  */
 'use strict';
 
-const APP_VERSION = '3.9.5';
+const APP_VERSION = '3.9.6';
 // 기본 관심 종목: 비트코인 · 비트코인 선물 · 나스닥 선물 · 테더(원화 시세 ≈ 원/달러 체감 환율)
 const DEFAULT_WATCH = [
   { cat: 'coin', sym: 'KRW-BTC', name: '비트코인', tf: 'day' },
@@ -77,7 +77,7 @@ async function relay(action, extra) {
   const cfg = await KV.get('relay', {});
   if (!cfg.url || !cfg.key) throw new Error('설정에서 알림 스크립트 주소와 앱 키를 먼저 넣어 주세요');
   let r;
-  try { r = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, action, ...extra }) }); } catch { throw new Error('인터넷 연결이나 스크립트 주소를 확인하세요'); }
+  try { r = await fetch(cfg.url, { method: 'POST', body: JSON.stringify({ key: cfg.key, action, ...extra }), timeoutMs: action === 'claude' ? 360e3 : 0 /* AI 답은 1~3분 걸림(스크립트 한도 6분) — net.js */ }); } catch { throw new Error('인터넷 연결이나 스크립트 주소를 확인하세요'); }
   let d; try { d = JSON.parse(await r.text()); } catch { throw new Error('스크립트 응답을 읽지 못했습니다(주소·배포 확인)'); }
   if (d.ok === false) throw new Error(d.error === 'denied' ? '앱 키가 스크립트의 APP_KEY와 다릅니다' : d.error || '오류');
   return d;
@@ -146,6 +146,7 @@ const routes = [
   [/^#\/settings$/, 'settings', viewSettings],
 ];
 // 화면이 바뀌면 늦게 끝난 이전 화면이 새 화면을 덮지 않게(느린 연결 대비)
+const RETRY = '<div style="margin-top:8px"><button class="btn small" type="button" onclick="render()">다시 시도</button></div>'; // 못 받았을 때 붙이는 단추
 let viewGen = 0;
 const liveNow = () => { const g = viewGen; return () => g === viewGen; };
 async function render() {
@@ -155,7 +156,7 @@ async function render() {
     const m = h.match(re);
     if (m) {
       document.querySelectorAll('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
-      try { await fn(m); } catch (e) { console.error(e); if (gen !== viewGen) return; view().innerHTML = `<div class="card errbox">오류: ${esc(e.message)}</div>`; }
+      try { await fn(m); } catch (e) { console.error(e); if (gen !== viewGen) return; view().innerHTML = `<div class="card errbox">오류: ${esc(e.message)}${RETRY}</div>`; }
       return;
     }
   }
@@ -167,6 +168,7 @@ $('#backBtn').addEventListener('click', () => (history.length > 1 ? history.back
 /* ───────── 관심 종목 목록(카테고리별) ───────── */
 const catChips = (sel, withAll) => `<div class="chips" role="tablist">${withAll ? `<button class="chip${sel === 'all' ? ' on' : ''}" data-cat="all" type="button">전체</button>` : ''}${Object.entries(CATS).map(([k, c]) => `<button class="chip${sel === k ? ' on' : ''}" data-cat="${k}" type="button">${c.icon} ${c.label}</button>`).join('')}</div>`;
 async function viewList() {
+  const live = liveNow(); // 맨 처음에 잡아야 받는 동안 다른 화면으로 간 것을 앎
   setTitle('AI 마켓 스캐너');
   const watch = await getWatch();
   let sel = sessionStorage.getItem('pzCat') || 'all', edit = false;
@@ -194,6 +196,7 @@ async function viewList() {
     const showPx = (w, price, chg) => { const el = view().querySelector(`[data-id="${CSS.escape(idOf(w))}"] .px`); if (!el) return; el.className = 'px ' + (chg > 0 ? 'up' : chg < 0 ? 'down' : ''); el.innerHTML = `<b>${fmtP(price, w.cat)}</b> ${pct(chg)}`; };
     // 현재가는 기다리지 않고 따로 채운다(업비트 직접 받기가 10초씩 걸려도 다른 종목은 먼저 보이게)
     quotes(L).then((res) => { Object.assign(q, res); for (const w of L) { const qq = q[idOf(w)]; if (qq) showPx(w, qq.price, qq.chg); } cleanLowVol(res).catch(() => {}); }).catch(() => {});
+    const ls = $('#ls'); let bad = 0;
     // 구간 요약(출처가 다르면 동시에 — 업비트 직접 받기만 안에서 차례로)
     await Promise.all(L.map(async (w) => {
       const el = view().querySelector(`[data-id="${CSS.escape(idOf(w))}"]`); if (!el) return;
@@ -207,16 +210,18 @@ async function viewList() {
         if (r.error) { info.textContent = r.error; return; }
         const inside = r.zones.find((z) => r.price >= z.low && r.price <= z.high);
         info.innerHTML = (inside ? '<b style="color:#E8A317">검토 구간 안</b>' : r.zones[0] ? `가까운 구간 ${pct(((r.zones[0].high - r.price) / r.price) * 100)}` : '아래 겹치는 구간 없음') + ` · RSI ${r.rsi != null ? r.rsi.toFixed(0) : '-'}`;
-      } catch (e) { info.textContent = e.message; }
+      } catch (e) { bad++; info.textContent = e.message; }
     }));
+    if (bad && ls.isConnected) ls.insertAdjacentHTML('afterend', RETRY);
   };
   await draw();
   // 실시간: 화면이 보이는 동안 15초마다 현재가만 다시 받음(목록 화면을 떠나면 멈춤). 국내주식 등 현재가 API 없는 종목은 1분마다 봉 마지막 값
-  const live = liveNow(); let n = 0;
+  let n = 0, busy = false; // busy: 앞 요청이 아직이면 건너뜀(업비트 직접 받기는 10초씩 줄을 서서 밀림)
   const tm = setInterval(async () => {
     if (!live()) { clearInterval(tm); return; }
-    if (document.visibilityState !== 'visible' || edit || !view().querySelector('#ls .px')) return;
+    if (busy || document.visibilityState !== 'visible' || edit || !view().querySelector('#ls .px')) return;
     const sel2 = sessionStorage.getItem('pzCat') || 'all', L = watch.filter((w) => sel2 === 'all' || w.cat === sel2);
+    busy = true; try {
     const res = await quotes(L).catch(() => ({}));
     if (!live()) return;
     const show = (w, price, chg) => { const el = view().querySelector(`[data-id="${CSS.escape(idOf(w))}"] .px`); if (!el) return; el.className = 'px ' + (chg > 0 ? 'up' : chg < 0 ? 'down' : ''); el.innerHTML = `<b>${fmtP(price, w.cat)}</b> ${pct(chg)}`; };
@@ -225,6 +230,7 @@ async function viewList() {
     for (const w of L.filter((x) => !res[idOf(x)])) {
       try { const cs = await candles(w, w.tf || 'day'); if (live() && cs.length > 1) show(w, cs[cs.length - 1].c, ((cs[cs.length - 1].c - cs[cs.length - 2].c) / cs[cs.length - 2].c) * 100); } catch { /* 다음에 */ }
     }
+    } finally { busy = false; }
   }, 15e3);
   const last = await KV.get('lastSync', null);
   if ((await relayOn()) && watch.some((w) => w.alert) && (!last || Date.now() - Date.parse(last) > 6 * 3600e3)) syncAlerts(true).catch(() => {});
@@ -244,6 +250,7 @@ async function cleanLowVol(q) {
 
 /* ───────── 종목 추가 ───────── */
 async function viewAdd() {
+  const live = liveNow(); let runNo = 0; // runNo: 늦게 온 옛 검색 결과가 새 검색·다른 분류를 덮지 않게
   setTitle('종목 추가', true);
   const watch = await getWatch();
   let cat = sessionStorage.getItem('pzAddCat') || 'coin';
@@ -253,8 +260,9 @@ async function viewAdd() {
     await setWatch(watch); toast(`${x.name} 추가`); location.hash = `#/a/${cat}/${enc(x.sym)}`;
   };
   const draw = async () => {
-    const c = CATS[cat];
+    const c = CATS[cat], dn = ++runNo;
     const nm = await needMsg(cat);
+    if (dn !== runNo || !live()) return;
     const remote = cat === 'us' || cat === 'kr'; // 입력해야 찾는(스크립트 경유) 카테고리
     const manual = cat === 'kr' && !!nm; // 스크립트 연결 전에는 국내주식 코드를 직접(해외선물은 목록에서 고름)
     view().innerHTML = `${catChips(cat, false)}
@@ -278,14 +286,16 @@ async function viewAdd() {
     }
     let tmr;
     const run = async () => {
-      const q = $('#q').value;
-      if (remote && !q.trim()) return;
+      if (!live() || !$('#q')) return;
+      const q = $('#q').value, no = ++runNo;
+      if (remote && !q.trim()) { $('#pk').innerHTML = '<div class="muted" style="padding:10px">이름이나 코드를 입력하세요</div>'; return; }
       $('#pk').innerHTML = '<div class="muted" style="padding:10px">찾는 중…</div>';
       try {
         const L = await searchAssets(cat, q);
+        if (no !== runNo || !live()) return;
         $('#pk').innerHTML = L.map((x, i) => { const has = watch.some((w) => idOf(w) === `${cat}:${x.sym}`); return `<button type="button" data-i="${i}" ${has ? 'disabled' : ''}><span>${esc(x.name)} <span class="muted">${esc(x.sub)}</span></span><span>${has ? '추가됨' : '+'}</span></button>`; }).join('') || '<div class="muted" style="padding:10px">찾는 종목이 없습니다.</div>';
         $('#pk').querySelectorAll('[data-i]').forEach((b) => { b.onclick = () => add(L[+b.dataset.i]); });
-      } catch (e) { $('#pk').innerHTML = `<div class="errbox" style="margin:8px">${esc(e.message)}</div>`; }
+      } catch (e) { if (no !== runNo || !live()) return; $('#pk').innerHTML = `<div class="errbox" style="margin:8px">${esc(e.message)}<div style="margin-top:8px"><button class="btn small" type="button">다시 시도</button></div></div>`; $('#pk button').onclick = run; }
     };
     $('#q').oninput = () => { clearTimeout(tmr); tmr = setTimeout(run, remote ? 700 : 150); };
     if (!remote) run();
@@ -330,7 +340,7 @@ async function viewAsset(cat, sym) {
   const nm = await needMsg(cat);
   if (nm) { $('#sum').innerHTML = `<div class="warnlist" style="margin-top:0">🔑 ${esc(nm)}. <a href="#/settings">설정 ›</a></div>`; return; }
   let cs;
-  try { cs = await candles(w, tf); } catch (e) { if (!live()) return; $('#sum').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}</div>`; return; }
+  try { cs = await candles(w, tf); } catch (e) { if (!live()) return; $('#sum').innerHTML = `<div class="errbox" style="margin-top:0">${esc(e.message)}${RETRY}</div>`; return; }
   if (!live()) return;
   { const PK = { coin: 'coin', cfut: 'cfut', us: 'us', kr: 'kr', ffut: 'okx' }[cat]; if (PK) paCard($('#xpa'), { app: 'pz', kind: PK, sym: cat === 'ffut' ? (FF.info(sym) || {}).okx || sym : sym, name: cat === 'ffut' ? FF.label(sym, w.name) + ' (OKX 가격)' : w.name, last: cs[cs.length - 1].c }).catch(() => {});
     mtfCard($('#xmtf'), CATS[cat].tfs.map((k) => [k, TFS[k].label.replace('봉', '')]), async (k) => candles(w, k)).catch(() => {});
@@ -342,11 +352,14 @@ async function viewAsset(cat, sym) {
   drawChart($('#cv'), cs, r, f);
   const inside = r.zones.find((z) => r.price >= z.low && r.price <= z.high);
   { // 실시간: 상세 화면 현재가도 15초마다(화면을 떠나면 멈춤)
+    let busy = false;
     const tm = setInterval(async () => {
       if (!live()) { clearInterval(tm); return; }
-      if (document.visibilityState !== 'visible') return;
+      if (busy || document.visibilityState !== 'visible') return;
+      busy = true;
       let p = ((await quotes([w]).catch(() => ({})))[idOf(w)] || {}).price;
       if (p == null && cat === 'kr') { try { const c2 = await candles(w, tf); p = c2[c2.length - 1].c; } catch { /* 다음에 */ } }
+      busy = false;
       const el = $('#pxNow'); if (live() && el && Number.isFinite(p)) el.textContent = f(p) + (u ? ' ' + u : '');
     }, 15e3);
   }
@@ -476,7 +489,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
   let reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     if (!hadSW || reloaded) return;
-    if (document.querySelector('input:focus')) { toast('새 버전이 나왔습니다. 앱을 다시 열면 바뀝니다'); return; }
+    if (document.querySelector('input:focus') || AIRun.active.size || aiPrep.size || ($('#brun') && $('#brun').disabled)) { toast('새 버전이 나왔습니다. 앱을 다시 열면 바뀝니다'); return; }
     reloaded = true; location.reload();
   });
 }

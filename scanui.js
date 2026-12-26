@@ -20,6 +20,7 @@ async function scTickers() {
     };
     out[s].vol = (out[s].okx ? out[s].okx.vol : 0) + (out[s].bn ? out[s].bn.vol : 0);
   }
+  if (!Object.keys(out).length) throw new Error('거래소 시세를 받지 못했습니다(인터넷 확인)'); // 빈 결과를 저장하면 1분 동안 빈 화면이 됨
   const data = { t: out, okxOk: o.status === 'fulfilled', bnOk: b.status === 'fulfilled' && Array.isArray(b.value) };
   KV.set('sc:tickers', { at: Date.now(), data }).catch(() => {});
   return data;
@@ -30,7 +31,7 @@ async function scCandles(sym, src, tf) {
   let data;
   if (src === 'okx') data = SCAN.fromOkx(await okxGet(`/market/candles?instId=${sym}-USDT-SWAP&bar=${SC_TF[tf].okx}&limit=300`));
   else { const r = await fetch(`https://fapi.binance.com/fapi/v1/klines?symbol=${sym}USDT&interval=${SC_TF[tf].bn}&limit=300`); data = SCAN.fromBinance(await r.json()); }
-  KV.set(key, { at: Date.now(), data }).catch(() => {});
+  if (data.length) KV.set(key, { at: Date.now(), data }).catch(() => {});
   return data;
 }
 async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all(Array.from({ length: n }, async () => { while (i < items.length) { const k = i++; out[k] = await fn(items[k], k).catch((e) => ({ error: e.message })); } })); return out; }
@@ -40,9 +41,12 @@ const scMoney = (v) => (v >= 1e8 ? (v / 1e8).toFixed(v >= 1e10 ? 0 : 1) + '억 �
 const scChip = (label, s) => `<span class="scchip s${Math.min(s, 4)}">${label} ${s}/5 ${SCAN.strength(s)}</span>`;
 
 async function viewScan() {
+  const live = liveNow(); let drawNo = 0, want = 0; // drawNo: 묶음·봉을 바꾼 뒤 늦게 온 옛 답은 버림
   setTitle('📊 스캐너');
   const prefs = await KV.get('scPrefs', { set: 'core', tf: '4H', sort: 'up' });
+  if (!live()) return;
   const draw = async () => {
+    const no = ++drawNo, cur = () => no === drawNo && live(); window._scR = null;
     view().innerHTML = `${nqSwitch('scan')}<div id="xbnq"></div>
       <div class="card warnlist" style="margin-top:0;font-size:13px">📘 정해진 조건의 개수로 매긴 점수입니다. 매수·매도 추천이 아니며 <b>자동 주문은 하지 않습니다</b>. 3배 레버리지 상품을 선물로 거래하면 손실이 원금보다 커질 수 있습니다.</div>
       <div class="chips">${Object.entries(SC_SET).map(([k, v]) => `<button class="chip${prefs.set === k ? ' on' : ''}" data-set="${k}" type="button">${v}</button>`).join('')}</div>
@@ -64,7 +68,8 @@ async function viewScan() {
     view().querySelectorAll('[data-sort]').forEach((b) => { b.onclick = async () => { prefs.sort = b.dataset.sort; await KV.set('scPrefs', prefs); view().querySelectorAll('[data-sort]').forEach((x) => x.classList.toggle('on', x === b)); render2(); }; });
     scAlertCard();
 
-    let T; try { T = await scTickers(); } catch (e) { $('#scList').innerHTML = `<div class="card errbox">${esc(e.message)}</div>`; return; }
+    let T; try { T = await scTickers(); } catch (e) { if (cur()) { $('#scList').innerHTML = `<div class="card errbox">${esc(e.message)}${RETRY}</div>`; $('#scMkt').innerHTML = '<div class="muted">시장 방향: 시세를 받지 못해 계산하지 못했습니다.</div>'; } return; }
+    if (!cur()) return;
     let syms = Object.keys(T.t);
     if (prefs.set === 'core') syms = SCAN.CORE.filter((s) => T.t[s]);
     else if (prefs.set === 'top') syms = syms.sort((a, b) => T.t[b].vol - T.t[a].vol).slice(0, 20);
@@ -76,21 +81,24 @@ async function viewScan() {
       const get = async (tf) => { let src = T.t[s].okx ? 'okx' : 'bn', cs = await scCandles(s, src, tf); if (cs.length < 40 && src === 'okx' && T.t[s].bn) { src = 'bn'; cs = await scCandles(s, 'bn', tf); } return { src, cs }; };
       const A = await get(prefs.tf), src = A.src, a = SCAN.analyze(A.cs, { dayStart, daily: prefs.tf === '1D' });
       const d = prefs.tf === '1D' ? a : SCAN.analyze((await get('1D')).cs, { daily: true });
-      done++; const el = $('#scList .muted'); if (el) el.textContent = `분석 중… ${done}/${syms.length}`;
+      done++; const el = $('#scList .muted'); if (el && cur()) el.textContent = `분석 중… ${done}/${syms.length}`;
       return { s, src, a, d, tk: T.t[s] };
     });
-    window._scR = R.filter((x) => x && !x.error && x.a && !x.a.error);
+    if (!cur()) return;
+    want = syms.length; window._scR = R.filter((x) => x && !x.error && x.a && !x.a.error);
     render2();
     // 시장 방향(QQQ·SPY 일봉)
     const mk = await pool(['QQQ', 'SPY'], 2, async (s) => ({ s, d: SCAN.analyze(await scCandles(s, T.t[s] && T.t[s].okx ? 'okx' : 'bn', '1D'), { daily: true }) }));
+    if (!cur()) return;
     $('#scMkt').innerHTML = `<h2>시장 방향 <span class="muted">(일봉)</span></h2>${mk.map((x) => x.d && !x.d.error ? `<div style="font-size:14px;margin:4px 0"><b>${x.s}</b> ${scFmt(x.d.price)} · RSI ${x.d.rsi.toFixed(1)} · <span class="${x.d.trend === 'up' ? 'up' : x.d.trend === 'down' ? 'down' : ''}">${esc(SCAN.dayTrend(x.d))}</span></div>` : '').join('')}
       <div class="muted" style="font-size:12px">${!T.okxOk ? '⚠️ OKX 시세를 못 받음 · ' : ''}${!T.bnOk ? '⚠️ 바이낸스 시세를 못 받음 · ' : ''}${SC_TF[prefs.tf].label} 기준 점수 · ${new Date().toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>`;
   };
   const render2 = () => {
-    const R = (window._scR || []).slice();
+    if (!window._scR || !live()) return; // 아직 받는 중(고른 정렬은 저장돼 처음 그릴 때 쓰임)
+    const R = window._scR.slice();
     const key = { up: (x) => x.a.upScore * 10 - x.a.dnScore, dn: (x) => x.a.dnScore * 10 - x.a.upScore, vol: (x) => x.tk.vol, atr: (x) => (x.d && x.d.atrPct) || 0 }[prefs.sort];
     R.sort((p, q) => key(q) - key(p));
-    $('#scList').innerHTML = `<div class="card"><h2>${SC_SORT[prefs.sort]} <span class="muted">(${R.length}종목 · ${SC_TF[prefs.tf].label})</span></h2>${R.map((x, i) => scRow(x, i)).join('') || '<div class="muted">종목이 없습니다.</div>'}</div>`;
+    $('#scList').innerHTML = `<div class="card"><h2>${SC_SORT[prefs.sort]} <span class="muted">(${R.length}종목 · ${SC_TF[prefs.tf].label})</span></h2>${R.map((x, i) => scRow(x, i)).join('') || (want ? `<div class="muted">봉을 받지 못했습니다(인터넷 확인).${RETRY}</div>` : '<div class="muted">종목이 없습니다.</div>')}</div>`;
   };
   await draw();
 }

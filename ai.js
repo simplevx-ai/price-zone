@@ -255,6 +255,7 @@ async function aiCallStep(rec, step) {
     } catch (e) {
       last = e;
       if (/한도|ANTHROPIC_API_KEY|거절|앱 키/.test(e.message)) break; // 다시 해도 안 되는 오류
+      if (/인터넷 연결|스크립트 응답을 읽지/.test(e.message)) break; // 답만 못 받았고 스크립트는 이미 Claude를 불렀을 수 있음 — 저절로 또 부르면 돈이 두 번 나감('이어서 하기'로 직접)
     }
   }
   throw last;
@@ -353,7 +354,7 @@ async function viewAiHome() {
       <div class="chips" id="aiSec">${Object.entries(AI_SECTORS).map(([k, v]) => `<button class="chip" type="button" data-sec="${k}">${v.label}</button>`).join('')}</div>
       <div id="aiSecList"></div></div>
     <div class="card"><h2>지난 분석 <span class="muted">(${idx.length})</span></h2>
-      ${idx.length ? idx.map((x) => `<a class="coin" href="#/air/${enc(x.id)}"><div class="row spread"><span class="nm">${esc(x.name)} <span class="muted" style="font-size:12px">${esc(x.sym)}</span></span>${x.status === 'done' ? ratingBadge(x.rating) : `<span class="muted" style="font-size:12px">${x.status === 'running' ? '진행 중' : '멈춤'}</span>`}</div><div class="row spread muted" style="font-size:12px;margin-top:4px"><span>${new Date(x.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · 기준일 ${esc(x.asOf || '-')}</span><span>$${(x.cost || 0).toFixed(2)}</span></div></a>`).join('') : '<div class="muted">아직 없습니다.</div>'}</div>
+      ${idx.length ? idx.map((x) => `<a class="coin" href="#/air/${enc(x.id)}"><div class="row spread"><span class="nm">${esc(x.name)} <span class="muted" style="font-size:12px">${esc(x.sym)}</span></span>${x.status === 'done' ? ratingBadge(x.rating) : `<span class="muted" style="font-size:12px">${x.status === 'running' && AIRun.active.has(x.id) ? '진행 중' : '멈춤'}</span>`}</div><div class="row spread muted" style="font-size:12px;margin-top:4px"><span>${new Date(x.at).toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · 기준일 ${esc(x.asOf || '-')}</span><span>$${(x.cost || 0).toFixed(2)}</span></div></a>`).join('') : '<div class="muted">아직 없습니다.</div>'}</div>
     <div class="disc">흐름·프롬프트: TradingAgents(Tauric Research, Apache-2.0)를 바탕으로 고쳐 씀 · 모델 claude-opus-5-5</div>`;
   const draw = async (k) => {
     await KV.set('aiSec', k);
@@ -368,6 +369,7 @@ async function viewAiHome() {
 }
 
 /* ───────── 화면: 종목별 시작 ───────── */
+const aiPrep = new Set(); // 데이터 모으는 중인 종목(화면을 나갔다 와서 또 시작하지 않게)
 async function viewAiAsset(cat, sym) {
   const live = liveNow();
   const watch = await getWatch();
@@ -393,14 +395,17 @@ async function viewAiAsset(cat, sym) {
   renderFreeAi($('#freeAi'), w);
   if ($('#go')) $('#go').onclick = async () => {
     if (!confirm(`${w.name} 분석을 시작할까요?\nClaude를 13번 불러 약 1달러 안팎(추정)이 듭니다.`)) return;
-    $('#go').disabled = true; $('#gomsg').textContent = '데이터 모으는 중…';
+    const pk = `${cat}:${sym}`, here = location.hash;
+    if (aiPrep.has(pk)) { toast('이미 데이터를 모으는 중입니다'); return; }
+    $('#go').disabled = true; $('#gomsg').textContent = '데이터 모으는 중…'; aiPrep.add(pk);
     try {
       const data = await aiGather(w);
       const rec = { id: `${sym}-${Date.now().toString(36)}`, cat, sym, name: w.name, at: nowISO(), model: 'claude-opus-5-5', data, steps: {}, usage: { in: 0, out: 0 }, cost: 0, status: 'running' };
       await AIStore.save(rec);
       aiRun(rec);
-      location.hash = `#/air/${enc(rec.id)}`;
-    } catch (e) { $('#go').disabled = false; $('#gomsg').innerHTML = `<span style="color:var(--red)">${esc(e.message)}</span>`; }
+      if (location.hash === here) location.hash = `#/air/${enc(rec.id)}`; else toast(`${w.name} 분석을 시작했습니다(🤖 AI 분석 화면에서 볼 수 있음)`); // 다른 화면을 보고 있으면 끌고 가지 않음
+    } catch (e) { if (location.hash === here && $('#go')) { $('#go').disabled = false; $('#gomsg').innerHTML = `<span style="color:var(--red)">${esc(e.message)}</span>`; } else toast(`${w.name} 분석을 시작하지 못했습니다: ${e.message}`); }
+    finally { aiPrep.delete(pk); }
   };
 }
 
